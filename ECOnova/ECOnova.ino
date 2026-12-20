@@ -13,12 +13,12 @@
 
   HC-SR04: VCC=5V GND=GND TRIG=16
            ECHO -> 1k -> GPIO34, and GPIO34 -> 2k -> GND (never wire ECHO direct)
-  Buzzer (3.3 V active module): signal=4
 
   Phone: join Wi-Fi "ECOnova", then open http://192.168.4.1
   Serial Monitor (115200): send 1-4 to test one motor for 2 s, 0 to stop.
 */
 #include <WiFi.h>
+#include <esp_wifi.h>
 #include <WebServer.h>
 #include <Wire.h>
 #include <math.h>
@@ -27,7 +27,7 @@
 const char* WIFI_NAME = "ECOnova";
 const char* WIFI_PASS = "cleanboat123";      // minimum 8 characters
 const char* CAM_IP    = "192.168.4.100";     // matches ECOnova_Cam.ino
-const unsigned long LINK_TIMEOUT_MS = 1500;  // stop if the phone goes silent
+const unsigned long LINK_TIMEOUT_MS = 3000;  // stop if the phone goes silent
 const unsigned long TEST_MS = 2000;
 const int PWM_FREQ = 1000;
 const int PWM_BITS = 8;                      // speed range 0-255
@@ -37,10 +37,10 @@ int rampPct  = 70;                           // 0-100% (~179 PWM)
 int panAngle = 90;                           // UI display angle (no pan servo wired)
 
 // ---------- Trash box sensor ----------
-const int TRIG_PIN = 16, ECHO_PIN = 34, BUZZER_PIN = 4;
+const int TRIG_PIN = 16, ECHO_PIN = 34;
 const float EMPTY_DISTANCE_CM = 10.7;        // sensor to bottom of empty box = 0%
-const float FULL_DISTANCE_CM  = 4.0;         // change to 3.0 if 3 cm = 100%
-const int FULL_PERCENT  = 90;                // change to 100 to stop only at 100%
+const float FULL_DISTANCE_CM  = 3.0;         // sensor distance at 100% full
+const int FULL_PERCENT  = 100;               // stop ramp at 100%
 const int RESET_PERCENT = 75;                // alarm clears at or below this
 
 volatile unsigned long echoStart = 0, echoWidth = 0;
@@ -163,6 +163,9 @@ h1,h2,p{margin:0}
 }
 .alert[hidden]{display:none}
 .alert svg{width:18px;height:18px;flex:none;stroke:#fff;fill:none;stroke-width:2.2}
+.alert-msg{flex:1}
+.alert-mute{padding:3px 9px;border:1px solid rgba(255,255,255,.55);border-radius:3px;font-size:12px;font-weight:600;color:#fff;flex:none}
+.alert-mute:hover{border-color:#fff;background:rgba(255,255,255,.12)}
 
 /* Main ruled grid */
 .grid{
@@ -645,7 +648,8 @@ body.offline .pad,body.offline .ctl{opacity:.4;pointer-events:none}
 
   <div class="alert" id="alert" role="alert" hidden>
     <svg viewBox="0 0 24 24"><path d="M12 3l10 18H2L12 3zM12 10v5M12 18v.5"/></svg>
-    <span>Trash box full — ramp stopped</span>
+    <span class="alert-msg">Trash box 100% full — ramp stopped</span>
+    <button class="alert-mute" id="muteBtn" type="button">Mute</button>
   </div>
 
   <main class="grid">
@@ -1372,17 +1376,18 @@ function renderTrashSvg(fill){
     lastTrashShown=show;
   }
   const ly=122-108*pct/100;
-  const col=pct>=90?'#e84c1e':pct>=75?'#c97a00':'#0c7c66';
+  const fullAt=S?.ta??100,nearAt=S?.tr??75;
+  const col=pct>=fullAt?'#e84c1e':pct>=nearAt?'#c97a00':'#0c7c66';
   const tl=$('trashLine');
   tl.setAttribute('y1',ly);tl.setAttribute('y2',ly);tl.setAttribute('stroke',col);
   tl.setAttribute('opacity',pct>0?'0.9':'0');
   const tg=$('trashGlow');
   tg.setAttribute('y',ly);tg.setAttribute('height',122-ly);
-  tg.setAttribute('fill',pct>=90?'rgba(232,76,30,.12)':pct>=75?'rgba(201,122,0,.10)':'rgba(12,124,102,.07)');
+  tg.setAttribute('fill',pct>=fullAt?'rgba(232,76,30,.12)':pct>=nearAt?'rgba(201,122,0,.10)':'rgba(12,124,102,.07)');
 }
 
 // ---- state ----
-let S=null,fails=0,busy=false,camOn=false,alarmWas=0,alertTimer=0,audio=null;
+let S=null,fails=0,busy=false,camOn=false,alarmWas=0,alertTimer=0,audio=null,muted=false;
 let beltPhase=0,wheelL=0,wheelR=0,viewAz=134,viewTilt=22,drag=null,toastT=0;
 const cur={roll:0,pitch:0,yaw:0};
 
@@ -1402,18 +1407,25 @@ function toast(msg){
 }
 async function api(path){
   try{
-    const r=await fetchT(path);
-    if(!r.ok)toast(await r.text());
+    const r=await fetchT(path,2500);
+    if(!r.ok){
+      toast(await r.text());
+      poll();
+      return;
+    }
+    S=await r.json();
+    fails=0;
+    render();
   }catch{
     toast('No response from boat');
+    if(++fails>=3)linkDown();
   }
-  poll();
 }
 async function poll(){
   if(busy)return;
   busy=true;
   try{
-    const r=await fetchT('/api/status',1200);
+    const r=await fetchT('/api/status',2500);
     if(!r.ok)throw new Error('HTTP '+r.status);
     S=await r.json();
     fails=0;
@@ -1424,7 +1436,7 @@ async function poll(){
     busy=false;
   }
 }
-setInterval(poll,400);poll();
+setInterval(poll,700);poll();
 
 function setInd(id,cls,txt){const e=$(id);e.className='ind '+cls;e.textContent=txt;}
 function linkDown(){
@@ -1434,27 +1446,46 @@ function linkDown(){
 
 // ---- alerts ----
 function arm(){
-  try{audio=audio??new (window.AudioContext??window.webkitAudioContext)();audio.resume();}catch{}
+  try{
+    audio=audio??new (window.AudioContext??window.webkitAudioContext)();
+    if(audio.state==='suspended')audio.resume();
+  }catch{}
   try{if(window.isSecureContext&&'Notification' in window&&Notification.permission==='default')Notification.requestPermission();}catch{}
 }
-document.addEventListener('pointerdown',arm,{once:true});
+document.addEventListener('pointerdown',arm);
+document.addEventListener('keydown',arm);
 function beep(){
+  if(muted)return;
+  arm();
   if(!audio)return;
   try{
-    const o=audio.createOscillator(),g=audio.createGain();
-    o.frequency.value=880;g.gain.value=.16;
-    o.connect(g);g.connect(audio.destination);
-    o.start();o.stop(audio.currentTime+.22);
+    const t=audio.currentTime;
+    for(const off of [0,0.24]){
+      const o=audio.createOscillator(),g=audio.createGain();
+      o.type='square';o.frequency.value=1950;
+      g.gain.setValueAtTime(0.001,t+off);
+      g.gain.linearRampToValueAtTime(0.14,t+off+0.015);
+      g.gain.setValueAtTime(0.14,t+off+0.14);
+      g.gain.exponentialRampToValueAtTime(0.001,t+off+0.17);
+      o.connect(g);g.connect(audio.destination);
+      o.start(t+off);o.stop(t+off+0.18);
+    }
   }catch{}
 }
-function ping(){if(navigator.vibrate)navigator.vibrate([260,120,260]);beep();}
+function ping(){if(!muted&&navigator.vibrate)navigator.vibrate([220,100,220]);beep();}
 function alarmOn(){
+  muted=false;$('muteBtn').textContent='Mute';
   $('alert').hidden=false;ping();
-  clearInterval(alertTimer);alertTimer=setInterval(ping,3500);
+  clearInterval(alertTimer);alertTimer=setInterval(ping,1800);
   try{if(window.isSecureContext&&'Notification' in window&&Notification.permission==='granted')
-    new Notification('ECOnova',{body:'Trash box full — ramp stopped'});}catch{}
+    new Notification('ECOnova',{body:'Trash box 100% full — ramp stopped'});}catch{}
 }
-function alarmOff(){$('alert').hidden=true;clearInterval(alertTimer);}
+function alarmOff(){$('alert').hidden=true;clearInterval(alertTimer);muted=false;$('muteBtn').textContent='Mute';}
+$('muteBtn').onclick=()=>{
+  muted=!muted;
+  $('muteBtn').textContent=muted?'Unmute':'Mute';
+  if(!muted&&S?.alarm)beep();
+};
 
 function syncPair(idA,labA,idB,labB,v){
   const a=$(idA),b=$(idB),now=Date.now();
@@ -1622,7 +1653,7 @@ function frame(ts){
   cur.yaw+=((((tg.yaw-cur.yaw+540)%360)+360)%360-180)*.22;
 
   const opt={time:ts/1000,fill:(s.fill??0)>0?s.fill:0,belt:beltPhase,wL:wheelL,wR:wheelR,dir:s.dir??'s',dist:13.6,fov:1.56,cy:0.58};
-  if(fit(hero))drawBoat(hg,hero.width,hero.height,cur,viewAz,viewTilt,opt);
+  if(!$('camCard').classList.contains('fs')&&fit(hero))drawBoat(hg,hero.width,hero.height,cur,viewAz,viewTilt,opt);
   if(!$('modal').hidden&&fit(big)){
     drawBoat(bg,big.width,big.height,cur,viewAz,viewTilt,{...opt,dist:13.8,fov:1.52,cy:0.57});
     $('mRoll').textContent=Math.round(cur.roll)+'°';
@@ -1721,7 +1752,7 @@ void updateMotors() {
   setMotor(rampB, rampOn ? rampPwm : 0);
 }
 
-// ---------- Sensor and buzzer ----------
+// ---------- Trash box sensor ----------
 void IRAM_ATTR echoISR() {
   if (digitalRead(ECHO_PIN)) {
     echoStart = micros();
@@ -1778,7 +1809,6 @@ void updateSensor() {
     delayMicroseconds(10);
     digitalWrite(TRIG_PIN, LOW);
   }
-  digitalWrite(BUZZER_PIN, binFull && (millis() / 300) % 2 ? HIGH : LOW);
 }
 
 // ---------- Motion sensor (MPU6050 on I2C) ----------
@@ -1808,27 +1838,111 @@ bool readMpu(float a[3], float g[3]) {
   return true;
 }
 
-// Finds the sensor at 0x68 or 0x69, wakes it and measures the gyro offset (boat must be still).
-// If it is not found, updateImu() tries again every 3 seconds.
+bool readMpuByte(uint8_t reg, uint8_t &val) {
+  Wire.beginTransmission(mpuAddr);
+  Wire.write(reg);
+  if (Wire.endTransmission(false) != 0 || Wire.requestFrom((int)mpuAddr, 1) != 1) return false;
+  val = Wire.read();
+  return true;
+}
+
+void recoverI2cBus(int sda, int scl) {
+  pinMode(sda, INPUT_PULLUP);
+  pinMode(scl, OUTPUT);
+  digitalWrite(scl, HIGH);
+  for (int i = 0; i < 9; i++) {
+    digitalWrite(scl, LOW);
+    delayMicroseconds(10);
+    digitalWrite(scl, HIGH);
+    delayMicroseconds(10);
+  }
+  pinMode(sda, OUTPUT);
+  digitalWrite(sda, LOW);
+  delayMicroseconds(10);
+  digitalWrite(scl, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(sda, HIGH);
+  pinMode(sda, INPUT_PULLUP);
+  pinMode(scl, INPUT_PULLUP);
+}
+
+bool probeMpuOnPins(int sda, int scl, uint32_t clk) {
+  if (i2cStarted) Wire.end();
+  recoverI2cBus(sda, scl);
+  Wire.begin(sda, scl);
+  Wire.setTimeOut(50);
+  Wire.setClock(clk);
+  i2cStarted = true;
+  delay(20);
+  for (uint8_t addr : { (uint8_t)0x68, (uint8_t)0x69 }) {
+    mpuAddr = addr;
+    if (writeMpu(0x6B, 0x80)) {                // full device reset
+      delay(80);
+      if (!writeMpu(0x6B, 0x01)) continue;     // wake, PLL with X gyro
+      delay(20);
+      writeMpu(0x1A, 0x03);                    // DLPF ~44 Hz
+      writeMpu(0x1B, 0x00);                    // gyro ±250 dps
+      writeMpu(0x1C, 0x00);                    // accel ±2 g
+      uint8_t who = 0;
+      readMpuByte(0x75, who);
+      Serial.printf("MPU6050 found at 0x%02X (SDA=%d SCL=%d %luHz WHO=0x%02X)\n",
+                    mpuAddr, sda, scl, (unsigned long)clk, who);
+      return true;
+    }
+  }
+  return false;
+}
+
+const char* pinState(int p) {
+  pinMode(p, INPUT_PULLDOWN); delay(2); int pd = digitalRead(p);
+  pinMode(p, INPUT_PULLUP);   delay(2); int pu = digitalRead(p);
+  if (pd == 1 && pu == 1) return "PULLUP";  // external pull-up resistor detected (connected to GY-521)
+  if (pd == 0 && pu == 1) return "OPEN";    // floating / disconnected
+  if (pd == 0 && pu == 0) return "LOW";     // shorted to GND or held low
+  return "ODD";
+}
+
+// Finds the sensor at 0x68 or 0x69 (tolerates swapped SDA/SCL and slower wires),
+// wakes it and measures the gyro offset (keep the boat still).
 void startMpu() {
-  if (!i2cStarted) { Wire.begin(MPU_SDA, MPU_SCL); Wire.setClock(100000); i2cStarted = true; }
   lastMpuTry = millis();
   mpuOk = false;
-  mpuAddr = 0x68;
-  if (!writeMpu(0x6B, 0)) {
-    mpuAddr = 0x69;
-    if (!writeMpu(0x6B, 0)) { Serial.println("MPU6050 not found: check SDA, SCL, VCC, GND"); return; }
+  bool found = probeMpuOnPins(MPU_SDA, MPU_SCL, 100000)
+            || probeMpuOnPins(MPU_SCL, MPU_SDA, 100000)
+            || probeMpuOnPins(MPU_SDA, MPU_SCL, 50000)
+            || probeMpuOnPins(MPU_SCL, MPU_SDA, 50000);
+  if (!found) {
+    // Release I2C, probe physical pin states, then restore default pins and scan
+    if (i2cStarted) { Wire.end(); i2cStarted = false; }
+    Serial.printf("Pins: G5=%s G15=%s | free G4=%s G17=%s G2=%s\n",
+                  pinState(5), pinState(15), pinState(4), pinState(17), pinState(2));
+    recoverI2cBus(MPU_SDA, MPU_SCL);
+    Wire.begin(MPU_SDA, MPU_SCL);
+    Wire.setTimeOut(50);
+    Wire.setClock(100000);
+    i2cStarted = true;
+    Wire.beginTransmission(0x68); int e68 = Wire.endTransmission();
+    Wire.beginTransmission(0x69); int e69 = Wire.endTransmission();
+    Serial.printf("I2C err: 0x68=%d 0x69=%d\n", e68, e69);
+    int any = 0;
+    for (uint8_t addr = 0x08; addr <= 0x77; addr++) {
+      Wire.beginTransmission(addr);
+      if (Wire.endTransmission() == 0) {
+        Serial.printf("I2C device found at 0x%02X (SDA=%d SCL=%d)\n", addr, MPU_SDA, MPU_SCL);
+        any++;
+      }
+    }
+    if (!any) Serial.printf("MPU6050 not found on GPIO %d/%d\n", MPU_SDA, MPU_SCL);
+    return;
   }
-  Serial.print("MPU6050 found at 0x");
-  Serial.println(mpuAddr, HEX);
-  writeMpu(0x1A, 3);                                 // smoother readings
   float a[3] = {0, 0, 1}, g[3], sum[3] = {0, 0, 0};
   int n = 0;
-  for (int i = 0; i < 200; i++) {
+  for (int i = 0; i < 60; i++) {
     if (readMpu(a, g)) { for (int k = 0; k < 3; k++) sum[k] += g[k]; n++; }
-    delay(5);
+    if (i % 10 == 0) server.handleClient();
+    delay(3);
   }
-  if (n < 100) { Serial.println("MPU6050 readings failed"); return; }
+  if (n < 30) { Serial.println("MPU6050 readings failed"); return; }
   for (int k = 0; k < 3; k++) gyroBias[k] = sum[k] / n;
   pitchDeg = PITCH_SIGN * atan2(a[0], sqrt(a[1] * a[1] + a[2] * a[2])) * 57.2958f;
   rollDeg  = ROLL_SIGN  * atan2(a[1], a[2]) * 57.2958f;
@@ -1889,6 +2003,7 @@ void sendStatus() {
            driveCmd, drivePct, rampPct, rampOn ? 1 : 0,
            sp, sr,
            panAngle, CAM_IP, (unsigned long)(millis() / 1000UL));
+  server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", json);
 }
 
@@ -1965,17 +2080,21 @@ void readSerialTest() {
 // ---------- Setup and loop ----------
 void setup() {
   for (Motor* m : motors) setupMotor(*m);   // motors off first
-  pinMode(BUZZER_PIN, OUTPUT);
-  digitalWrite(BUZZER_PIN, LOW);
   pinMode(TRIG_PIN, OUTPUT);
   digitalWrite(TRIG_PIN, LOW);
   pinMode(ECHO_PIN, INPUT);
   attachInterrupt(digitalPinToInterrupt(ECHO_PIN), echoISR, CHANGE);
   Serial.begin(115200);
-  startMpu();                               // keep the boat still for 1 s at power-on
+  delay(80);                                // let GY-521 power settle
+  startMpu();                               // keep the boat still briefly at power-on
 
   // channel 1, visible, up to 4 devices (phone + camera)
+  WiFi.mode(WIFI_AP);
+  WiFi.setSleep(false);
+  WiFi.softAPConfig(IPAddress(192, 168, 4, 1), IPAddress(192, 168, 4, 1), IPAddress(255, 255, 255, 0));
   if (!WiFi.softAP(WIFI_NAME, WIFI_PASS, 1, 0, 4)) Serial.println("Wi-Fi failed to start");
+  esp_wifi_set_ps(WIFI_PS_NONE);
+  WiFi.setTxPower(WIFI_POWER_19_5dBm);
 
   server.on("/", []() { server.send_P(200, "text/html", PAGE); });
   server.on("/api/status",   handleStatus);
@@ -1985,9 +2104,14 @@ void setup() {
   server.on("/api/lock",     handleLock);
   server.on("/api/pan",      handlePan);
   server.on("/api/yawreset", handleYawReset);
+  server.onNotFound([]() {
+    server.sendHeader("Location", "http://192.168.4.1/", true);
+    server.send(302, "text/plain", "");
+  });
   server.begin();
   Serial.print("Open http://");
   Serial.println(WiFi.softAPIP());
+  Serial.println("ECOnova ready");
 }
 
 void loop() {

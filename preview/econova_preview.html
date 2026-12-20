@@ -89,6 +89,9 @@ h1,h2,p{margin:0}
 }
 .alert[hidden]{display:none}
 .alert svg{width:18px;height:18px;flex:none;stroke:#fff;fill:none;stroke-width:2.2}
+.alert-msg{flex:1}
+.alert-mute{padding:3px 9px;border:1px solid rgba(255,255,255,.55);border-radius:3px;font-size:12px;font-weight:600;color:#fff;flex:none}
+.alert-mute:hover{border-color:#fff;background:rgba(255,255,255,.12)}
 
 /* Main ruled grid */
 .grid{
@@ -593,7 +596,8 @@ body.offline .pad,body.offline .ctl{opacity:.4;pointer-events:none}
 
   <div class="alert" id="alert" role="alert" hidden>
     <svg viewBox="0 0 24 24"><path d="M12 3l10 18H2L12 3zM12 10v5M12 18v.5"/></svg>
-    <span>Trash box full — ramp stopped</span>
+    <span class="alert-msg">Trash box 100% full — ramp stopped</span>
+    <button class="alert-mute" id="muteBtn" type="button">Mute</button>
   </div>
 
   <main class="grid">
@@ -666,7 +670,7 @@ body.offline .pad,body.offline .ctl{opacity:.4;pointer-events:none}
       <section class="band" id="tankCard">
         <div class="band-hd">
           <h2>Trash box</h2>
-          <span class="val num" id="distTxt">8.4 cm</span>
+          <span class="val num" id="distTxt">8.0 cm</span>
         </div>
         <div class="tank">
           <svg viewBox="0 0 136 136" aria-hidden="true">
@@ -1328,13 +1332,13 @@ function renderTrashSvg(fill){
     lastTrashShown=show;
   }
   const ly=122-108*pct/100;
-  const col=pct>=90?'#e84c1e':pct>=75?'#c97a00':'#0c7c66';
+  const col=pct>=S.ta?'#e84c1e':pct>=S.tr?'#c97a00':'#0c7c66';
   const tl=$('trashLine');
   tl.setAttribute('y1',ly);tl.setAttribute('y2',ly);tl.setAttribute('stroke',col);
   tl.setAttribute('opacity',pct>0?'0.9':'0');
   const tg=$('trashGlow');
   tg.setAttribute('y',ly);tg.setAttribute('height',122-ly);
-  tg.setAttribute('fill',pct>=90?'rgba(232,76,30,.12)':pct>=75?'rgba(201,122,0,.10)':'rgba(12,124,102,.07)');
+  tg.setAttribute('fill',pct>=S.ta?'rgba(232,76,30,.12)':pct>=S.tr?'rgba(201,122,0,.10)':'rgba(12,124,102,.07)');
 }
 
 // ---- 3D first-person camera view from the raised rear mast (preview only) ----
@@ -1425,15 +1429,56 @@ function drawSimCam(g,W,H,time,dir,att,faces){
 }
 
 // ---- simulated boat state ----
-let wavesOn=true,autoSpin=false,beltPhase=0,wheelL=0,wheelR=0;
+let wavesOn=true,autoSpin=false,beltPhase=0,wheelL=0,wheelR=0,fillAcc=35;
+let alarmWas=0,alertTimer=0,audio=null,muted=false;
 const S={
   imu:true,roll:0,pitch:0,yaw:0,
-  sens:true,fill:35,d:8.4,tr:75,ta:90,alarm:0,lock:1,
+  sens:true,fill:35,d:8.0,tr:75,ta:100,alarm:0,lock:1,
   dir:'s',ps:80,rs:70,ramp:0,sp:'',sr:''
 };
 const cur={roll:0,pitch:0,yaw:0};
 let viewAz=134,viewTilt=22,drag=null;
 let toastT=0;
+
+// ---- full-box phone/browser beep alert ----
+function arm(){
+  try{
+    audio=audio??new (window.AudioContext??window.webkitAudioContext)();
+    if(audio.state==='suspended')audio.resume();
+  }catch{}
+}
+document.addEventListener('pointerdown',arm);
+document.addEventListener('keydown',arm);
+function beep(){
+  if(muted)return;
+  arm();
+  if(!audio)return;
+  try{
+    const t=audio.currentTime;
+    for(const off of [0,0.24]){
+      const o=audio.createOscillator(),g=audio.createGain();
+      o.type='square';o.frequency.value=1950;
+      g.gain.setValueAtTime(0.001,t+off);
+      g.gain.linearRampToValueAtTime(0.14,t+off+0.015);
+      g.gain.setValueAtTime(0.14,t+off+0.14);
+      g.gain.exponentialRampToValueAtTime(0.001,t+off+0.17);
+      o.connect(g);g.connect(audio.destination);
+      o.start(t+off);o.stop(t+off+0.18);
+    }
+  }catch{}
+}
+function ping(){if(!muted&&navigator.vibrate)navigator.vibrate([220,100,220]);beep();}
+function alarmOn(){
+  muted=false;$('muteBtn').textContent='Mute';
+  $('alert').hidden=false;ping();
+  clearInterval(alertTimer);alertTimer=setInterval(ping,1800);
+}
+function alarmOff(){$('alert').hidden=true;clearInterval(alertTimer);muted=false;$('muteBtn').textContent='Mute';}
+$('muteBtn').onclick=()=>{
+  muted=!muted;
+  $('muteBtn').textContent=muted?'Unmute':'Mute';
+  if(!muted&&S.alarm)beep();
+};
 
 function toast(msg){
   const e=$('toast');
@@ -1444,8 +1489,9 @@ function toast(msg){
 }
 
 function syncFill(v){
-  S.fill=clamp(Math.round(v),0,100);
-  S.d=+(10.7-(S.fill/100)*(10.7-4.0)).toFixed(1);
+  fillAcc=clamp(v,0,100);
+  S.fill=Math.round(fillAcc);
+  S.d=+(10.7-(S.fill/100)*(10.7-3.0)).toFixed(1);
   if(S.fill>=S.ta)S.alarm=1;
   else if(S.fill<=S.tr)S.alarm=0;
   if(S.lock&&S.alarm)S.ramp=0;
@@ -1470,7 +1516,9 @@ function render(){
   else if(isNear)msg='Filling up';
   $('fillMsg').textContent=msg;
   $('distTxt').textContent=S.d.toFixed(1)+' cm';
-  $('alert').hidden=!S.alarm;
+  if(S.alarm&&!alarmWas)alarmOn();
+  if(!S.alarm&&alarmWas)alarmOff();
+  alarmWas=S.alarm;
 
   const badgeTxt='Box '+S.fill+'%';
   for(const id of ['camFillBadge','fsPct']){
@@ -1505,7 +1553,7 @@ function render(){
 // ---- controls ----
 $('demoFill').addEventListener('input',e=>syncFill(+e.target.value));
 $('demoEmpty').onclick=()=>syncFill(0);
-$('demoFull').onclick=()=>syncFill(95);
+$('demoFull').onclick=()=>{arm();syncFill(100);};
 $('demoWave').onclick=e=>{wavesOn=!wavesOn;e.currentTarget.classList.toggle('on',wavesOn);};
 $('demoSpin').onclick=e=>{autoSpin=!autoSpin;e.currentTarget.classList.toggle('on',autoSpin);};
 
@@ -1580,8 +1628,9 @@ setInterval(()=>{
   if(S.dir==='l')S.yaw-=2.0*(S.ps/100);
   if(S.dir==='r')S.yaw+=2.0*(S.ps/100);
   if(S.ramp&&S.fill<100){
-    const next=S.fill+0.25*(S.rs/100);
-    if(Math.floor(next)!==S.fill)syncFill(next);
+    fillAcc=Math.min(100,fillAcc+0.55*(S.rs/100));
+    const next=Math.floor(fillAcc);
+    if(next!==S.fill)syncFill(next);
   }
   render();
 },150);
