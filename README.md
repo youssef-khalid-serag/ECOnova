@@ -5,10 +5,10 @@ River trash-collecting catamaran boat controlled over an offline ESP32 Wi-Fi acc
 ## Hardware
 
 - **Main controller:** ESP32 DevKit (`WROOM-32`) — Wi-Fi AP (`ECOnova`) + embedded web dashboard
-- **Camera:** AI-Thinker `ESP32-CAM` — MJPEG stream on `http://192.168.4.100:81/stream`
+- **Camera:** AI-Thinker `ESP32-CAM` — low-latency `320×240` QVGA MJPEG stream on `http://192.168.4.100:81/stream`
 - **Motor drivers:** 2× `L298N` driving 4× 12 V 300 RPM gear motors (2 rear paddle wheels + 2 front conveyor ramp motors)
 - **Ultrasonic sensor:** `HC-SR04` (monitors trash box fill level from `10.7 cm` empty to `3.0 cm` at `100%` full and stops the ramp automatically at `100%`)
-- **IMU:** `MPU6050` (live roll, pitch, and heading driving the 3D boat model)
+- **IMU:** `MPU6050` (auto-recovering I²C on `GPIO 5 / 15`, live roll, pitch, and heading driving the 3D boat model)
 
 ## Project Structure
 
@@ -21,7 +21,9 @@ ECOnova/
 ├── preview/
 │   └── econova_preview.html   # Standalone interactive UI simulator (no hardware needed)
 ├── .gitignore
-└── README.md
+├── README.md
+├── WIRING.md                  # Full power, pinout, divider diagrams & troubleshooting
+└── UPGRADES.md                # Free-pin budget & step-by-step upgrade roadmap
 ```
 
 ## Pinout (`ECOnova.ino`)
@@ -51,3 +53,8 @@ Tie all grounds together (battery `GND`, both L298Ns, 5 V buck converter, ESP32 
 ## Dashboard Preview
 
 Open `preview/econova_preview.html` directly in any browser to test the full UI, 3D boat model, conveyor animation, fullscreen cockpit overlay, and trash box alerts without connecting to hardware.
+
+## Documentation
+
+- **[WIRING.md](WIRING.md)** — Power distribution, full pinout tables, `HC-SR04` voltage divider diagram, `MPU6050` GY-521 notes, `ESP32-CAM` flashing, and troubleshooting.
+- **[UPGRADES.md](UPGRADES.md)** — Free ESP32 pin budget and step-by-step guides for software upgrades, 12 V battery meter, water quality sensors, obstacle avoidance, GPS Return-to-Home, browser AI trash detection, and long-range control.
