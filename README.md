@@ -20,6 +20,15 @@ ECOnova/
 │   └── ECOnova_Cam.ino        # AI-Thinker ESP32-CAM streaming firmware
 ├── preview/
 │   └── econova_preview.html   # Standalone interactive UI simulator (no hardware needed)
+├── cad/
+│   ├── stl/                   # 15 3D-printable part STLs
+│   ├── plates/                # 4 print plates (220×220 mm), preview & PRINT_COST.md
+│   ├── dxf/                   # 5 mm laser-cut deck & ramp side plates
+│   └── *.py                   # CAD, print-plate, preview & PDF generator scripts
+├── docs/
+│   ├── River_Cleaner_Boat_Assembly_Guide.pdf   # English step-by-step build guide
+│   ├── Build_Guide_Step_by_Step_AR.pdf         # Arabic step-by-step build guide
+│   └── *.png                  # Assembly, parts, laser-cut & dimension drawings
 ├── .gitignore
 ├── README.md
 ├── WIRING.md                  # Full power, pinout, divider diagrams & troubleshooting
@@ -58,3 +67,6 @@ Open `preview/econova_preview.html` directly in any browser to test the full UI,
 
 - **[WIRING.md](WIRING.md)** — Power distribution, full pinout tables, `HC-SR04` voltage divider diagram, `MPU6050` GY-521 notes, `ESP32-CAM` flashing, and troubleshooting.
 - **[UPGRADES.md](UPGRADES.md)** — Free ESP32 pin budget and step-by-step guides for software upgrades, 12 V battery meter, water quality sensors, obstacle avoidance, GPS Return-to-Home, browser AI trash detection, and long-range control.
+- **[docs/River_Cleaner_Boat_Assembly_Guide.pdf](docs/River_Cleaner_Boat_Assembly_Guide.pdf)** — English mechanical assembly guide.
+- **[docs/Build_Guide_Step_by_Step_AR.pdf](docs/Build_Guide_Step_by_Step_AR.pdf)** — Arabic step-by-step build guide.
+- **[cad/plates/PRINT_COST.md](cad/plates/PRINT_COST.md)** — 3D print plate breakdown, filament weight, and estimated cost.
